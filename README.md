@@ -23,7 +23,9 @@ python3 imap_dedupe.py --host imap.example.com --user you@example.com --folder I
 The password is read from `IMAP_PASSWORD` or prompted for. Most big providers need an **app password**
 (Gmail, Yahoo, iCloud; Outlook.com may require OAuth and not allow passwords at all).
 
-Other options: `--folder NAME` (repeatable), `--exclude NAME`, `--ignore-size`, `--starttls`, `--port`, `--yes`.
+`--host` defaults to Network Solutions (`netsol-imap-oxcs.hostingplatform.com`, port 993, SSL), so Network Solutions users only need `--user`.
+
+Other options: `--folder NAME` (repeatable), `--exclude NAME`, `--ignore-size`, `--starttls`, `--port`, `--timeout`, `--yes`.
 
 ## Gmail notes
 - Gmail "folders" are labels. `[Gmail]/All Mail`, `Important` and `Starred` are skipped automatically with `--all-folders`.

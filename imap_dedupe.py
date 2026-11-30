@@ -223,7 +223,8 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Find and remove duplicate emails over IMAP.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
                                 epilog=__doc__.split("Examples", 1)[1] if "Examples" in __doc__ else None)
-    p.add_argument("--host", required=True, help="IMAP server, e.g. imap.gmail.com")
+    p.add_argument("--host", default="netsol-imap-oxcs.hostingplatform.com",
+                   help="IMAP server (default: Network Solutions, netsol-imap-oxcs.hostingplatform.com)")
     p.add_argument("--port", type=int, default=None, help="default 993 (SSL) or 143 (--starttls)")
     p.add_argument("--user", required=True, help="login / email address")
     p.add_argument("--starttls", action="store_true", help="use STARTTLS on port 143 instead of SSL")
@@ -238,17 +239,31 @@ def parse_args(argv=None):
     p.add_argument("-v", "--verbose", type=int, nargs="?", const=10, default=0, metavar="N",
                    help="show the first N duplicate groups per folder (default 10)")
     p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p.add_argument("--timeout", type=float, default=30, help="connection timeout in seconds (default 30)")
     return p.parse_args(argv)
 
 
 def connect(args):
-    if args.starttls:
-        conn = imaplib.IMAP4(args.host, args.port or 143)
-        conn.starttls()
-    else:
-        conn = imaplib.IMAP4_SSL(args.host, args.port or 993)
+    port = args.port or (143 if args.starttls else 993)
+    print("Connecting to %s:%d ..." % (args.host, port))
+    try:
+        if args.starttls:
+            conn = imaplib.IMAP4(args.host, port, timeout=args.timeout)
+            conn.starttls()
+        else:
+            conn = imaplib.IMAP4_SSL(args.host, port, timeout=args.timeout)
+    except (OSError, imaplib.IMAP4.error) as exc:
+        sys.exit("Could not connect to %s:%d (%s).\n"
+                 "Check the server name, your internet connection, and that a firewall or\n"
+                 "antivirus program isn't blocking outgoing connections on port %d."
+                 % (args.host, port, exc, port))
+    # Connected: no timeout for the (possibly long) mailbox scan itself.
+    conn.sock.settimeout(None)
     password = os.environ.get("IMAP_PASSWORD") or getpass.getpass("Password for %s: " % args.user)
-    conn.login(args.user, password)
+    try:
+        conn.login(args.user, password)
+    except imaplib.IMAP4.error as exc:
+        sys.exit("Login failed for %s: %s\nCheck your username and password." % (args.user, exc))
     return conn
 
 
