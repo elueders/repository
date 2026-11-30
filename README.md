@@ -39,5 +39,27 @@ python3 imap_dedupe.py --user you@example.com --report
 
 ## Tests
 ```bash
-python3 -m unittest test_imap_dedupe
+python3 -m unittest test_imap_dedupe test_pst_import
 ```
+
+# pst_import
+
+Upload the emails in Outlook `.pst` / `.ost` files to your IMAP account. Needs `imap_dedupe.py` in the same folder,
+plus the PST reader, installed once with:
+```bash
+python -m pip install libpff-python
+```
+
+- Each PST becomes `INBOX/Other/<pst file name>/<its folders>` (change with `--target` and `--name`).
+- Only emails are imported. Calendar, contacts, tasks and notes are skipped, as are Deleted Items, Junk E-mail,
+  Outbox, RSS Feeds and Sync Issues (`--include-all` imports those too).
+- Original dates, read/unread state and attachments are kept.
+- Emails already on the server (same Message-ID, any folder) are skipped, so re-running after an interruption
+  just continues where it left off. `--allow-copies` turns this off.
+- Preview by default; add `--upload` to import. Failures are listed in `pst_import_errors.txt`.
+
+```bash
+python pst_import.py --user you@example.com "C:\Mail\Archive 2019.pst"            # preview
+python pst_import.py --user you@example.com --upload "C:\Mail\Archive 2019.pst"   # import
+```
+Password-protected PSTs need the password removed in Outlook first.

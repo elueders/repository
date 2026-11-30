@@ -318,9 +318,11 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
-def connect(args):
+def connect(args, password=None, quiet=False):
+    """Connect and log in. The password is remembered on args for reconnects."""
     port = args.port or (143 if args.starttls else 993)
-    print("Connecting to %s:%d ..." % (args.host, port))
+    if not quiet:
+        print("Connecting to %s:%d ..." % (args.host, port))
     try:
         if args.starttls:
             conn = imaplib.IMAP4(args.host, port, timeout=args.timeout)
@@ -334,11 +336,13 @@ def connect(args):
                  % (args.host, port, exc, port))
     # Connected: no timeout for the (possibly long) mailbox scan itself.
     conn.sock.settimeout(None)
-    password = os.environ.get("IMAP_PASSWORD") or getpass.getpass("Password for %s: " % args.user)
+    password = (password or getattr(args, "password", None) or os.environ.get("IMAP_PASSWORD")
+                or getpass.getpass("Password for %s: " % args.user))
     try:
         conn.login(args.user, password)
     except imaplib.IMAP4.error as exc:
         sys.exit("Login failed for %s: %s\nCheck your username and password." % (args.user, exc))
+    args.password = password
     return conn
 
 
