@@ -1,0 +1,35 @@
+# imap_dedupe
+
+Find and remove duplicate emails in any IMAP account (Gmail, Outlook, iCloud, Fastmail, your ISP, ...).
+Pure Python 3 standard library - nothing to install.
+
+## How duplicates are detected
+Within each folder, messages with the same `Message-ID` header **and** the same size are treated as duplicates.
+Messages with no `Message-ID` fall back to a fingerprint of Date + From + To + Cc + Subject + size.
+The oldest copy (lowest UID) is kept.
+
+## Usage
+```bash
+# 1. Dry run - reports duplicates, changes nothing
+python3 imap_dedupe.py --host imap.example.com --user you@example.com --all-folders -v
+
+# 2. Move duplicates into a "Duplicates" folder (reversible - recommended)
+python3 imap_dedupe.py --host imap.example.com --user you@example.com --all-folders --move-to Duplicates
+
+# 3. Once you've checked the Duplicates folder, delete it in your mail client.
+#    Or delete directly:
+python3 imap_dedupe.py --host imap.example.com --user you@example.com --folder INBOX --delete
+```
+The password is read from `IMAP_PASSWORD` or prompted for. Most big providers need an **app password**
+(Gmail, Yahoo, iCloud; Outlook.com may require OAuth and not allow passwords at all).
+
+Other options: `--folder NAME` (repeatable), `--exclude NAME`, `--ignore-size`, `--starttls`, `--port`, `--yes`.
+
+## Gmail notes
+- Gmail "folders" are labels. `[Gmail]/All Mail`, `Important` and `Starred` are skipped automatically with `--all-folders`.
+- Deleting in a label only removes the label; to really trash duplicates use `--move-to "[Gmail]/Trash"`.
+
+## Tests
+```bash
+python3 -m unittest test_imap_dedupe
+```

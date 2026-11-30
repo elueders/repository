@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""
+imap_dedupe.py - find and remove duplicate emails in an IMAP account.
+
+Duplicates are detected per folder. Two messages count as duplicates when they
+share the same Message-ID header (and the same size, unless --ignore-size is
+given). Messages without a Message-ID fall back to a fingerprint of
+Date + From + To + Cc + Subject + size. The oldest copy (lowest UID) is kept.
+
+SAFE BY DEFAULT: without --move-to or --delete the script only reports what
+it would do and changes nothing.
+
+Examples
+--------
+  # Dry run on the inbox (no changes made)
+  python3 imap_dedupe.py --host imap.example.com --user me@example.com
+
+  # Dry run across every folder
+  python3 imap_dedupe.py --host imap.example.com --user me@example.com --all-folders
+
+  # Move duplicates into a "Duplicates" folder (reversible - recommended)
+  python3 imap_dedupe.py --host imap.example.com --user me@example.com \
+      --all-folders --move-to Duplicates
+
+  # Permanently delete duplicates
+  python3 imap_dedupe.py --host imap.example.com --user me@example.com \
+      --folder INBOX --delete
+
+The password is read from the IMAP_PASSWORD environment variable, or prompted
+for. For Gmail / Outlook / iCloud / Yahoo you normally need an "app password".
+"""
+
+import argparse
+import email
+import email.policy
+import getpass
+import hashlib
+import imaplib
+import os
+import re
+import sys
+from collections import OrderedDict
+
+HEADER_FIELDS = "MESSAGE-ID DATE FROM TO CC SUBJECT"
+FETCH_BATCH = 500
+
+_LIST_RE = re.compile(r'\((?P<flags>[^)]*)\)\s+(?P<delim>"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$')
+_UID_RE = re.compile(rb"UID (\d+)")
+_SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
+
+
+# --------------------------------------------------------------------------- helpers
+
+def quote_mailbox(name):
+    """Quote a mailbox name for use in an IMAP command."""
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def parse_list_line(line):
+    """Parse one LIST response line -> (flags, name) or None."""
+    if isinstance(line, bytes):
+        line = line.decode("utf-8", "replace")
+    m = _LIST_RE.match(line.strip())
+    if not m:
+        return None
+    flags = m.group("flags").split()
+    name = m.group("name").strip()
+    if name.startswith('"') and name.endswith('"'):
+        name = re.sub(r'\\(.)', r'\1', name[1:-1])
+    return flags, name
+
+
+def _norm(value):
+    return " ".join(str(value or "").split()).lower()
+
+
+def message_key(header_bytes, size, ignore_size=False):
+    """Build a duplicate-detection key from raw header bytes and message size."""
+    msg = email.message_from_bytes(header_bytes, policy=email.policy.compat32)
+    msgid = _norm(msg.get("Message-ID"))
+    size_part = "" if ignore_size else str(size)
+    if msgid:
+        return "id:" + msgid + "|" + size_part
+    parts = [_norm(msg.get(h)) for h in ("Date", "From", "To", "Cc", "Subject")]
+    if not any(parts):
+        return None  # nothing to identify it by - never treat as duplicate
+    digest = hashlib.sha256("\x00".join(parts + [str(size)]).encode()).hexdigest()
+    return "hdr:" + digest
+
+
+def parse_fetch_response(data):
+    """Turn an imaplib FETCH response into a list of (uid, size, header_bytes)."""
+    out = []
+    for item in data:
+        if not isinstance(item, tuple) or len(item) < 2:
+            continue
+        meta, body = item[0], item[1]
+        uid_m = _UID_RE.search(meta)
+        size_m = _SIZE_RE.search(meta)
+        if not uid_m:
+            continue
+        out.append((int(uid_m.group(1)), int(size_m.group(1)) if size_m else 0, body or b""))
+    return out
+
+
+def find_duplicates(messages, ignore_size=False):
+    """
+    messages: iterable of (uid, size, header_bytes)
+    returns:  list of (kept_uid, [duplicate_uids]) groups
+    """
+    groups = OrderedDict()
+    for uid, size, hdr in sorted(messages, key=lambda m: m[0]):
+        key = message_key(hdr, size, ignore_size)
+        if key is None:
+            continue
+        groups.setdefault(key, []).append(uid)
+    return [(uids[0], uids[1:]) for uids in groups.values() if len(uids) > 1]
+
+
+def chunks(seq, n):
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+def uid_set(uids):
+    return ",".join(str(u) for u in uids)
+
+
+# --------------------------------------------------------------------------- IMAP work
+
+def check(typ, data, what):
+    if typ != "OK":
+        raise RuntimeError("%s failed: %r" % (what, data))
+    return data
+
+
+def list_folders(conn):
+    data = check(*conn.list(), what="LIST")
+    folders = []
+    for line in data:
+        parsed = parse_list_line(line)
+        if not parsed:
+            continue
+        flags, name = parsed
+        if any(f.lower() == "\\noselect" for f in flags):
+            continue
+        folders.append((flags, name))
+    return folders
+
+
+def fetch_headers(conn):
+    data = check(*conn.uid("SEARCH", None, "ALL"), what="UID SEARCH")
+    uids = data[0].split() if data and data[0] else []
+    messages = []
+    for batch in chunks(uids, FETCH_BATCH):
+        spec = b",".join(batch).decode()
+        resp = check(*conn.uid("FETCH", spec,
+                               "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (%s)])" % HEADER_FIELDS),
+                     what="UID FETCH")
+        messages.extend(parse_fetch_response(resp))
+    return messages
+
+
+def remove_duplicates(conn, uids, move_to, capabilities):
+    has_move = "MOVE" in capabilities
+    has_uidplus = "UIDPLUS" in capabilities
+    for batch in chunks(uids, FETCH_BATCH):
+        spec = uid_set(batch)
+        if move_to and has_move:
+            check(*conn.uid("MOVE", spec, quote_mailbox(move_to)), what="UID MOVE")
+            continue
+        if move_to:
+            check(*conn.uid("COPY", spec, quote_mailbox(move_to)), what="UID COPY")
+        check(*conn.uid("STORE", spec, "+FLAGS.SILENT", r"(\Deleted)"), what="UID STORE")
+        if has_uidplus:
+            check(*conn.uid("EXPUNGE", spec), what="UID EXPUNGE")
+    if not has_move and not has_uidplus:
+        # Plain EXPUNGE also removes any messages that were already flagged \Deleted.
+        check(*conn.expunge(), what="EXPUNGE")
+
+
+def describe(conn, uid):
+    typ, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[HEADER.FIELDS (DATE FROM SUBJECT)])")
+    for _, _, hdr in parse_fetch_response(data) if typ == "OK" else []:
+        msg = email.message_from_bytes(hdr)
+        return "%s | %s | %s" % (msg.get("Date", "?"), msg.get("From", "?"), msg.get("Subject", "(no subject)"))
+    return "(could not read headers)"
+
+
+def process_folder(conn, folder, args, capabilities):
+    typ, data = conn.select(quote_mailbox(folder), readonly=not (args.delete or args.move_to))
+    if typ != "OK":
+        print("  ! could not open %s: %r" % (folder, data))
+        return 0
+    messages = fetch_headers(conn)
+    groups = find_duplicates(messages, args.ignore_size)
+    dupes = sorted(u for _, d in groups for u in d)
+    print("%-40s %6d messages, %5d duplicates" % (folder, len(messages), len(dupes)))
+
+    if args.verbose:
+        for kept, extra in groups[: args.verbose]:
+            print("    keep UID %s, remove %d copies: %s" % (kept, len(extra), describe(conn, kept)))
+
+    if dupes and (args.delete or args.move_to):
+        remove_duplicates(conn, dupes, args.move_to, capabilities)
+        print("  -> %s %d duplicates" % ("moved to " + args.move_to if args.move_to else "deleted", len(dupes)))
+    conn.close()
+    return len(dupes)
+
+
+def ensure_folder(conn, name):
+    typ, _ = conn.select(quote_mailbox(name), readonly=True)
+    if typ == "OK":
+        conn.close()
+        return
+    check(*conn.create(quote_mailbox(name)), what="CREATE %s" % name)
+    print("Created folder %s" % name)
+
+
+# --------------------------------------------------------------------------- CLI
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Find and remove duplicate emails over IMAP.",
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog=__doc__.split("Examples", 1)[1] if "Examples" in __doc__ else None)
+    p.add_argument("--host", required=True, help="IMAP server, e.g. imap.gmail.com")
+    p.add_argument("--port", type=int, default=None, help="default 993 (SSL) or 143 (--starttls)")
+    p.add_argument("--user", required=True, help="login / email address")
+    p.add_argument("--starttls", action="store_true", help="use STARTTLS on port 143 instead of SSL")
+    p.add_argument("--folder", action="append", default=[], help="folder to scan (repeatable, default INBOX)")
+    p.add_argument("--all-folders", action="store_true", help="scan every selectable folder")
+    p.add_argument("--exclude", action="append", default=[], help="folder to skip (repeatable)")
+    p.add_argument("--ignore-size", action="store_true",
+                   help="match on Message-ID alone, even if message sizes differ")
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--move-to", metavar="FOLDER", help="move duplicates to FOLDER (recommended)")
+    action.add_argument("--delete", action="store_true", help="permanently delete duplicates")
+    p.add_argument("-v", "--verbose", type=int, nargs="?", const=10, default=0, metavar="N",
+                   help="show the first N duplicate groups per folder (default 10)")
+    p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    return p.parse_args(argv)
+
+
+def connect(args):
+    if args.starttls:
+        conn = imaplib.IMAP4(args.host, args.port or 143)
+        conn.starttls()
+    else:
+        conn = imaplib.IMAP4_SSL(args.host, args.port or 993)
+    password = os.environ.get("IMAP_PASSWORD") or getpass.getpass("Password for %s: " % args.user)
+    conn.login(args.user, password)
+    return conn
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    conn = connect(args)
+    try:
+        capabilities = {c.decode().upper() if isinstance(c, bytes) else c.upper()
+                        for c in conn.capabilities}
+        all_folders = list_folders(conn)
+
+        if args.all_folders:
+            folders = [n for _, n in all_folders]
+        else:
+            folders = args.folder or ["INBOX"]
+        skip = set(args.exclude)
+        if args.move_to:
+            skip.add(args.move_to)
+        # Gmail's virtual folders contain copies of every message - never dedupe them.
+        for flags, name in all_folders:
+            if {f.lower() for f in flags} & {"\\all", "\\important", "\\flagged"}:
+                if args.all_folders:
+                    skip.add(name)
+        folders = [f for f in folders if f not in skip]
+
+        if args.delete or args.move_to:
+            what = "MOVE duplicates to '%s'" % args.move_to if args.move_to else "PERMANENTLY DELETE duplicates"
+            print("This will %s in %d folder(s): %s" % (what, len(folders), ", ".join(folders)))
+            if not args.yes and input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Aborted.")
+                return 1
+            if args.move_to:
+                ensure_folder(conn, args.move_to)
+        else:
+            print("DRY RUN - nothing will be changed. Use --move-to FOLDER or --delete to act.\n")
+
+        total = 0
+        for folder in folders:
+            total += process_folder(conn, folder, args, capabilities)
+        print("\nTotal duplicates %s: %d" % (
+            "found" if not (args.delete or args.move_to) else "removed", total))
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
