@@ -27,6 +27,12 @@ The password is read from `IMAP_PASSWORD` or prompted for. Most big providers ne
 
 Other options: `--folder NAME` (repeatable), `--exclude NAME`, `--ignore-size`, `--starttls`, `--port`, `--timeout`, `--yes`.
 
+## Storage report
+`--report` shows the server's storage quota, each folder's size, and any messages marked deleted but not yet removed. It changes nothing.
+```bash
+python3 imap_dedupe.py --user you@example.com --report
+```
+
 ## Gmail notes
 - Gmail "folders" are labels. `[Gmail]/All Mail`, `Important` and `Starred` are skipped automatically with `--all-folders`.
 - Deleting in a label only removes the label; to really trash duplicates use `--move-to "[Gmail]/Trash"`.

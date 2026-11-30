@@ -208,6 +208,79 @@ def process_folder(conn, folder, args, capabilities):
     return len(dupes)
 
 
+_FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
+_STORAGE_RE = re.compile(rb"STORAGE (\d+) (\d+)", re.I)
+
+
+def parse_size_flags(data):
+    """FETCH (RFC822.SIZE FLAGS) response -> list of (size, is_deleted)."""
+    out = []
+    for item in data:
+        meta = item[0] if isinstance(item, tuple) else item
+        if not isinstance(meta, bytes):
+            continue
+        size_m = _SIZE_RE.search(meta)
+        if not size_m:
+            continue
+        flags_m = _FLAGS_RE.search(meta)
+        deleted = bool(flags_m and b"\\deleted" in flags_m.group(1).lower())
+        out.append((int(size_m.group(1)), deleted))
+    return out
+
+
+def human(nbytes):
+    for unit in ("B", "KB", "MB", "GB"):
+        if nbytes < 1024 or unit == "GB":
+            return "%.1f %s" % (nbytes, unit) if unit != "B" else "%d B" % nbytes
+        nbytes /= 1024.0
+
+
+def folder_usage(conn, folder):
+    """Return (message_count, total_bytes, deleted_count, deleted_bytes) or None."""
+    typ, _ = conn.select(quote_mailbox(folder), readonly=True)
+    if typ != "OK":
+        return None
+    data = check(*conn.uid("SEARCH", None, "ALL"), what="UID SEARCH")
+    uids = data[0].split() if data and data[0] else []
+    items = []
+    for batch in chunks(uids, FETCH_BATCH):
+        resp = check(*conn.uid("FETCH", b",".join(batch).decode(), "(RFC822.SIZE FLAGS)"),
+                     what="UID FETCH")
+        items.extend(parse_size_flags(resp))
+    conn.close()
+    deleted = [s for s, d in items if d]
+    return len(items), sum(s for s, _ in items), len(deleted), sum(deleted)
+
+
+def report(conn, folders, capabilities):
+    if "QUOTA" in capabilities:
+        typ, data = conn.getquotaroot("INBOX")
+        for line in data if typ == "OK" else []:
+            for part in (line if isinstance(line, list) else [line]):
+                m = _STORAGE_RE.search(part if isinstance(part, bytes) else b"")
+                if m:
+                    used, limit = int(m.group(1)) * 1024, int(m.group(2)) * 1024
+                    print("Server-reported storage: %s used of %s\n" % (human(used), human(limit)))
+    else:
+        print("(Server does not report a storage quota over IMAP.)\n")
+
+    print("%-40s %8s %10s   %s" % ("Folder", "Messages", "Size", "Marked deleted, not yet removed"))
+    totals = [0, 0, 0, 0]
+    rows = []
+    for folder in folders:
+        usage = folder_usage(conn, folder)
+        if usage is None:
+            print("%-40s   (could not open)" % folder)
+            continue
+        rows.append((folder, usage))
+        totals = [a + b for a, b in zip(totals, usage)]
+    for folder, (n, size, dn, dsize) in sorted(rows, key=lambda r: -r[1][1]):
+        print("%-40s %8d %10s   %s" % (folder, n, human(size),
+                                       "%d (%s)" % (dn, human(dsize)) if dn else "-"))
+    print("%-40s %8d %10s   %s" % ("TOTAL", totals[0], human(totals[1]),
+                                   "%d (%s)" % (totals[2], human(totals[3])) if totals[2] else "-"))
+
+
 def ensure_folder(conn, name):
     typ, _ = conn.select(quote_mailbox(name), readonly=True)
     if typ == "OK":
@@ -239,6 +312,8 @@ def parse_args(argv=None):
     p.add_argument("-v", "--verbose", type=int, nargs="?", const=10, default=0, metavar="N",
                    help="show the first N duplicate groups per folder (default 10)")
     p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p.add_argument("--report", action="store_true",
+                   help="only show storage used and the size of each folder (changes nothing)")
     p.add_argument("--timeout", type=float, default=30, help="connection timeout in seconds (default 30)")
     return p.parse_args(argv)
 
@@ -274,6 +349,10 @@ def main(argv=None):
         capabilities = {c.decode().upper() if isinstance(c, bytes) else c.upper()
                         for c in conn.capabilities}
         all_folders = list_folders(conn)
+
+        if args.report:
+            report(conn, [n for _, n in all_folders], capabilities)
+            return 0
 
         if args.all_folders:
             folders = [n for _, n in all_folders]

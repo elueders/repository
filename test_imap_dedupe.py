@@ -79,6 +79,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(d.parse_list_line(b'(\\HasNoChildren) "." INBOX'), (["\\HasNoChildren"], "INBOX"))
         self.assertEqual(d.parse_list_line(b'(\\Noselect) "/" "[Gmail]"'), (["\\Noselect"], "[Gmail]"))
 
+    def test_parse_size_flags(self):
+        data = [b"1 (UID 1 RFC822.SIZE 2048 FLAGS (\\Seen))",
+                b"2 (UID 2 RFC822.SIZE 100 FLAGS (\\Seen \\Deleted))",
+                b"3 (UID 3 FLAGS () RFC822.SIZE 5)"]
+        self.assertEqual(d.parse_size_flags(data), [(2048, False), (100, True), (5, False)])
+
+    def test_human(self):
+        self.assertEqual(d.human(500), "500 B")
+        self.assertEqual(d.human(2048), "2.0 KB")
+        self.assertEqual(d.human(3 * 1024 ** 3), "3.0 GB")
+
     def args(self, **kw):
         base = dict(delete=False, move_to=None, ignore_size=False, verbose=0)
         base.update(kw)
