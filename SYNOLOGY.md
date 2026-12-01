@@ -60,7 +60,7 @@ nohup python -u pst_import.py --types .bak --user erik@lueders.us --new-only \
 tail -f bak_export.log        # watch progress; Ctrl+C stops watching, NOT the job
 ```
 
-Check on it later (new terminal): `tail -n 30 /scripts/bak_export.log`. Is it still running? `pgrep -af python`.
+Check on it later (new terminal): `tail -n 30 /scripts/bak_export.log`. Is it still running? `bash /scripts/nas_status.sh`.
 The log is also visible from Windows as `\\Diskstation\Media\Video\Download\bak_export.log`.
 
 ### Upload from the DiskStation

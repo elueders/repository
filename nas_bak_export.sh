@@ -5,6 +5,15 @@
 #
 #   bash /scripts/nas_bak_export.sh
 set -e
+# is_running NAME: is a process with NAME in its command line running? (no pgrep in slim images)
+is_running() {
+    local f
+    for f in /proc/[0-9]*/cmdline; do
+        [ "$f" = "/proc/$$/cmdline" ] && continue
+        tr '\0' ' ' < "$f" 2>/dev/null | grep -q -- "$1" && return 0
+    done
+    return 1
+}
 USER_EMAIL="erik@lueders.us"
 SOURCE="/data/Shared/Email Archive"
 EXPORT="/data/Shared/Email Archive Merged BAK"
@@ -12,7 +21,7 @@ LOG="/scripts/bak_export.log"
 
 cd /scripts
 python -c "import pypff" 2>/dev/null || pip install -q libpff-python
-if pgrep -f "pst_import.py" >/dev/null; then
+if is_running "pst_import.py"; then
     echo "An export is already running. Watch it with:  bash /scripts/nas_status.sh"; exit 1
 fi
 read -rsp "Password for $USER_EMAIL: " IMAP_PASSWORD; echo

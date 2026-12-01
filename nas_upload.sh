@@ -7,6 +7,15 @@
 # Uploads "Email Archive Merged BAK" by default; to upload another folder, give it as 2nd argument:
 #   bash /scripts/nas_upload.sh preview "/data/Shared/Email Archive Merged"
 set -e
+# is_running NAME: is a process with NAME in its command line running? (no pgrep in slim images)
+is_running() {
+    local f
+    for f in /proc/[0-9]*/cmdline; do
+        [ "$f" = "/proc/$$/cmdline" ] && continue
+        tr '\0' ' ' < "$f" 2>/dev/null | grep -q -- "$1" && return 0
+    done
+    return 1
+}
 USER_EMAIL="erik@lueders.us"
 NAME="Email Archive"
 MODE="${1:-preview}"
@@ -18,7 +27,7 @@ if [ ! -d "$FOLDER" ]; then echo "Folder not found: $FOLDER"; exit 1; fi
 read -rsp "Password for $USER_EMAIL: " IMAP_PASSWORD; echo
 export IMAP_PASSWORD
 if [ "$MODE" = "upload" ]; then
-    if pgrep -f "eml_upload.py" >/dev/null; then
+    if is_running "eml_upload.py"; then
         echo "An upload is already running. Watch it with:  bash /scripts/nas_status.sh"; exit 1
     fi
     nohup python -u eml_upload.py --user "$USER_EMAIL" --name "$NAME" --upload --yes "$FOLDER" > "$LOG" 2>&1 &
