@@ -503,25 +503,46 @@ class Uploader:
 # --------------------------------------------------------------------------- main
 
 PST_EXTENSIONS = (".pst", ".ost")
+DEFAULT_TYPES = ".pst,.ost,.bak"
+PST_SIGNATURE = b"!BDN"  # first 4 bytes of every Outlook PST/OST file
 
 
-def find_psts(paths):
-    """Expand folders (recursively) into PST/OST files; largest first, no repeats."""
+def is_outlook_file(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) == PST_SIGNATURE
+    except OSError:
+        return False
+
+
+def find_psts(paths, types=DEFAULT_TYPES):
+    """
+    Expand folders (recursively) into Outlook data files; largest first, no repeats.
+    `types` is a comma-separated list of extensions to look for. Files other than
+    .pst/.ost (e.g. .bak backups) are only used if their content is a real PST.
+    """
+    exts = tuple(e.strip().lower() if e.strip().startswith(".") else "." + e.strip().lower()
+                 for e in types.split(",") if e.strip())
     found = []
     for path in paths:
         if os.path.isdir(path):
             for dirpath, dirnames, filenames in os.walk(path):
                 dirnames.sort()
                 for fn in sorted(filenames):
-                    if fn.lower().endswith(PST_EXTENSIONS):
-                        found.append(os.path.join(dirpath, fn))
+                    full = os.path.join(dirpath, fn)
+                    if not fn.lower().endswith(exts):
+                        continue
+                    if fn.lower().endswith(PST_EXTENSIONS) or is_outlook_file(full):
+                        found.append(full)
         elif os.path.isfile(path):
             found.append(path)
         else:
             sys.exit("Not found: %s" % path)
-    unique = []
+    unique, seen = [], set()
     for f in found:
-        if os.path.abspath(f) not in {os.path.abspath(u) for u in unique}:
+        key = os.path.abspath(f)
+        if key not in seen:
+            seen.add(key)
             unique.append(f)
     # Largest (usually most complete) archive first: when the same email is in two PSTs,
     # the copy that is kept is the one from the larger file, in that file's folder.
@@ -587,6 +608,10 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
                                 epilog=__doc__.split("Examples", 1)[1])
     p.add_argument("pst", nargs="+", help="PST/OST file(s), or folder(s) to search for them (incl. subfolders)")
+    p.add_argument("--types", default=DEFAULT_TYPES,
+                   help="file types to look for in folders (default %s). Files other than .pst/.ost are "
+                        "used only if they really are Outlook data files, e.g. Outlook .bak backups. "
+                        "Use --types .bak to process only the .bak files" % DEFAULT_TYPES)
     p.add_argument("--host", default="netsol-imap-oxcs.hostingplatform.com", help="IMAP server")
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--starttls", action="store_true")
@@ -604,12 +629,16 @@ def main(argv=None):
     p.add_argument("--export", metavar="FOLDER",
                    help="consolidate: merge all the PSTs and write each unique email once as an .eml file "
                         "into FOLDER (must be new or empty). Review it, then upload it with eml_upload.py")
+    p.add_argument("--new-only", action="store_true",
+                   help="with --export and --user: export only emails that aren't in your mailbox yet")
     p.add_argument("--upload", action="store_true", help="actually upload (otherwise preview only)")
     p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     args = p.parse_args(argv)
     args.skip = [] if args.include_all else (args.skip if args.skip is not None else DEFAULT_SKIP)
     if args.upload and not args.user:
         p.error("--upload needs --user")
+    if args.new_only and not (args.export and args.user):
+        p.error("--new-only needs both --export and --user")
     if args.export:
         if args.upload:
             p.error("use --export first, review the folder, then upload it with eml_upload.py")
@@ -623,9 +652,9 @@ def main(argv=None):
         sys.exit("The PST reader isn't installed. Run this once, then try again:\n"
                  "    python -m pip install libpff-python")
 
-    files = find_psts(args.pst)
+    files = find_psts(args.pst, args.types)
     if not files:
-        sys.exit("No .pst or .ost files found in: %s" % ", ".join(args.pst))
+        sys.exit("No Outlook data files (%s) found in: %s" % (args.types, ", ".join(args.pst)))
     print("Found %d Outlook file(s), %s in total:" % (len(files), human(sum(os.path.getsize(f) for f in files))))
     for f in files:
         print("    %10s  %s" % (human(os.path.getsize(f)), f))
@@ -684,6 +713,16 @@ def main(argv=None):
                     item = folder.get_sub_message(i)
                     if not is_mail(item):
                         continue
+                    # Fast path: most emails carry their Message-ID as a property, so a duplicate
+                    # can be skipped before its body and attachments are read.
+                    quick = dd._norm(pstr(props(item), PR_INTERNET_MESSAGE_ID))
+                    if quick and quick in seen:
+                        row[1] += 1
+                        continue
+                    if quick and quick in on_server and (args.new_only or not args.export):
+                        row[2] += 1
+                        seen.add(quick)
+                        continue
                     d = extract(item)
                     msg = build_mime(d)
                     raw = to_bytes(msg)
@@ -698,7 +737,7 @@ def main(argv=None):
                 if msgid in on_server:
                     row[2] += 1
                     seen.add(msgid)
-                    if args.export:  # the backup holds the whole merged archive
+                    if args.export and not args.new_only:  # export holds the whole merged archive
                         counter += 1
                         export_eml(args.export, list(fpath), counter, d, raw)
                     continue

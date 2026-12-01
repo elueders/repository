@@ -37,6 +37,9 @@ python3 imap_dedupe.py --user you@example.com --report
 - Gmail "folders" are labels. `[Gmail]/All Mail`, `Important` and `Starred` are skipped automatically with `--all-folders`.
 - Deleting in a label only removes the label; to really trash duplicates use `--move-to "[Gmail]/Trash"`.
 
+## Running on a Synology DiskStation
+See [SYNOLOGY.md](SYNOLOGY.md).
+
 ## Tests
 ```bash
 python3 -m unittest test_imap_dedupe test_pst_import test_eml_upload
@@ -50,12 +53,14 @@ plus the PST reader, installed once with:
 python -m pip install libpff-python
 ```
 
-- Pass PST/OST files or whole folders (subfolders are searched too).
+- Pass PST/OST files or whole folders (subfolders are searched too). Outlook `.bak` backups (e.g. from ScanPST) are
+  included if their content really is a PST; `--types .bak` processes only those.
 - Each PST becomes `INBOX/Other/<pst file name>/<its folders>`. With `--name X`, **all** PSTs are merged into one
   tree `INBOX/Other/X/...` and each email is uploaded once, even if it's in several PSTs (the copy in the largest PST wins).
 - `--export FOLDER` is the **consolidation** step: it merges all the PSTs and writes each unique email once as an
   `.eml` file in a folder tree mirroring the PST folders (unread emails get `[unread]` in the file name). Review and
   prune it in File Explorer, then upload it with `eml_upload.py`. Runs offline (no `--user` needed).
+  Add `--user ... --new-only` to export only emails that aren't in your mailbox yet.
 - Only emails are imported. Calendar, contacts, tasks and notes are skipped, as are Deleted Items, Junk E-mail,
   Outbox, RSS Feeds and Sync Issues (`--include-all` imports those too).
 - Original dates, read/unread state and attachments are kept.

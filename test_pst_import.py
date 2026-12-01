@@ -124,6 +124,18 @@ class Files(unittest.TestCase):
             self.assertEqual([os.path.relpath(f, tmp) for f in found],
                              [os.path.join("Laptop", "b.PST"), "a.pst", os.path.join("Laptop", "c.ost")])
 
+    def test_bak_files_only_if_real_pst(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel, content in (("a.pst", b"!BDN" + b"x" * 30), ("Outlook.bak", b"!BDN" + b"x" * 20),
+                                 ("settings.bak", b"not outlook"), ("old.BAK", b"!BDN")):
+                with open(os.path.join(tmp, rel), "wb") as fh:
+                    fh.write(content)
+            names = lambda found: sorted(os.path.basename(f) for f in found)
+            self.assertEqual(names(pi.find_psts([tmp])), ["Outlook.bak", "a.pst", "old.BAK"])
+            self.assertEqual(names(pi.find_psts([tmp], ".bak")), ["Outlook.bak", "old.BAK"])
+            self.assertEqual(names(pi.find_psts([tmp], "pst")), ["a.pst"])
+
     def test_safe_filename(self):
         self.assertEqual(pi.safe_filename('Re: "Q3" <plan>/v2?'), "Re_ _Q3_ _plan_v2_")
         self.assertEqual(pi.safe_filename(""), "no subject")
