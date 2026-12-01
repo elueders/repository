@@ -82,3 +82,18 @@ tail -f bak_upload.log
 
 Container Manager → **Project** → `mailtools` → **Action → Stop**, then **Delete**. Your files on the shares are
 untouched.
+
+## Shortcut scripts (no long commands to type)
+
+`nas_bak_export.sh`, `nas_upload.sh` and `nas_status.sh` wrap the commands above. Put them in
+`\\Diskstation\Media\Video\Download` with the `.py` files, then in the container terminal type:
+
+```bash
+bash /scripts/nas_bak_export.sh          # step 1: consolidate the .bak files (asks for your mail password)
+bash /scripts/nas_status.sh              # is it still running? latest progress
+bash /scripts/nas_upload.sh              # step 3: preview the upload
+bash /scripts/nas_upload.sh upload       # step 4: upload (in the background)
+```
+
+If one of them fails with `$'\r': command not found`, the file got Windows line endings while being saved; fix it
+with `sed -i 's/\r$//' /scripts/*.sh` and run it again.

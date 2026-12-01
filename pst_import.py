@@ -774,8 +774,8 @@ def main(argv=None):
         tot = [a + b for a, b in zip(tot, row)]
         print("    %-55s %8d %10d %10d %8d %10s" % (dest, row[0], row[1], row[2], row[3], human(row[4])))
     print("    %-55s %8d %10d %10d %8d %10s" % ("TOTAL", tot[0], tot[1], tot[2], tot[3], human(tot[4])))
-    print("\n%d unique emails %s (%s). Skipped %d duplicates within the archive files%s.%s" % (
-        tot[0], verb, human(tot[4]), tot[1],
+    print("\n%d unique emails%s (%s). Skipped %d duplicates within the archive files%s.%s" % (
+        tot[0], "" if verb == "unique" else " " + verb, human(tot[4]), tot[1],
         " and %d already in your mailbox" % tot[2] if args.user else "",
         " %d failed." % tot[3] if tot[3] else ""))
     if args.export:

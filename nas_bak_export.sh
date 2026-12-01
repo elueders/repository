@@ -1,0 +1,25 @@
+#!/bin/bash
+# Step 1 for the Outlook .bak backups, run inside the mailtools container on the DiskStation:
+# merge + dedupe every .bak in "Email Archive" (incl. subfolders) into a reviewable .eml folder,
+# keeping only emails that are NOT in the mailbox yet. Runs in the background; progress -> bak_export.log
+#
+#   bash /scripts/nas_bak_export.sh
+set -e
+USER_EMAIL="erik@lueders.us"
+SOURCE="/data/Shared/Email Archive"
+EXPORT="/data/Shared/Email Archive Merged BAK"
+LOG="/scripts/bak_export.log"
+
+cd /scripts
+python -c "import pypff" 2>/dev/null || pip install -q libpff-python
+if pgrep -f "pst_import.py" >/dev/null; then
+    echo "An export is already running. Watch it with:  bash /scripts/nas_status.sh"; exit 1
+fi
+read -rsp "Password for $USER_EMAIL: " IMAP_PASSWORD; echo
+export IMAP_PASSWORD
+nohup python -u pst_import.py --types .bak --user "$USER_EMAIL" --new-only \
+    --export "$EXPORT" "$SOURCE" > "$LOG" 2>&1 &
+echo "Started. It keeps running if you close this window."
+echo "Showing progress now (Ctrl+C stops WATCHING, not the job). Later: bash /scripts/nas_status.sh"
+sleep 2
+exec tail -n 40 -f "$LOG"
