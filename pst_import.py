@@ -6,8 +6,8 @@ Give it PST files or whole folders (searched including subfolders). By default
 each PST becomes its own folder tree on the server:
     INBOX/Other/<pst file name>/<the PST's own folders>
 With --name, ALL the PSTs are merged into one tree, INBOX/Other/<name>/...
-Only emails are imported - calendar items, contacts, tasks and notes are
-skipped. Original dates, read/unread state and attachments are kept.
+Only emails are imported - calendar items, meeting invitations/responses,
+contacts, tasks and notes are skipped. Original dates, read/unread state and attachments are kept.
 
 Duplicates are removed: an email (same Message-ID) is uploaded only once even
 if it is in several PSTs, and emails already on the server are skipped. That
@@ -89,7 +89,8 @@ PR_ATTACHMENT_HIDDEN = 0x7FFE
 MSGFLAG_READ = 0x1
 ATTACH_EMBEDDED_MSG = 5
 
-MAIL_CLASSES = ("ipm.note", "ipm.schedule.meeting", "report.", "ipm.post")
+# Meeting invitations/responses (IPM.Schedule.Meeting.*) are calendar traffic and are skipped.
+MAIL_CLASSES = ("ipm.note", "report.", "ipm.post")
 DEFAULT_SKIP = ["Deleted Items", "Junk E-mail", "Junk Email", "Outbox", "RSS Feeds",
                 "Sync Issues", "Conversation Action Settings", "Quick Step Settings"]
 DROP_HEADERS = {"content-type", "content-transfer-encoding", "mime-version", "content-disposition"}

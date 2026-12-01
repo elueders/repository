@@ -61,7 +61,7 @@ python -m pip install libpff-python
   `.eml` file in a folder tree mirroring the PST folders (unread emails get `[unread]` in the file name). Review and
   prune it in File Explorer, then upload it with `eml_upload.py`. Runs offline (no `--user` needed).
   Add `--user ... --new-only` to export only emails that aren't in your mailbox yet.
-- Only emails are imported. Calendar, contacts, tasks and notes are skipped, as are Deleted Items, Junk E-mail,
+- Only emails are imported. Calendar, meeting invitations/responses, contacts, tasks and notes are skipped, as are Deleted Items, Junk E-mail,
   Outbox, RSS Feeds and Sync Issues (`--include-all` imports those too).
 - Original dates, read/unread state and attachments are kept.
 - Emails already on the server (same Message-ID, any folder) are skipped, so re-running after an interruption
