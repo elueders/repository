@@ -39,7 +39,7 @@ python3 imap_dedupe.py --user you@example.com --report
 
 ## Tests
 ```bash
-python3 -m unittest test_imap_dedupe test_pst_import
+python3 -m unittest test_imap_dedupe test_pst_import test_eml_upload
 ```
 
 # pst_import
@@ -53,7 +53,9 @@ python -m pip install libpff-python
 - Pass PST/OST files or whole folders (subfolders are searched too).
 - Each PST becomes `INBOX/Other/<pst file name>/<its folders>`. With `--name X`, **all** PSTs are merged into one
   tree `INBOX/Other/X/...` and each email is uploaded once, even if it's in several PSTs (the copy in the largest PST wins).
-- `--export FOLDER` saves the merged, deduplicated archive as `.eml` files too. Without `--user` it runs offline.
+- `--export FOLDER` is the **consolidation** step: it merges all the PSTs and writes each unique email once as an
+  `.eml` file in a folder tree mirroring the PST folders (unread emails get `[unread]` in the file name). Review and
+  prune it in File Explorer, then upload it with `eml_upload.py`. Runs offline (no `--user` needed).
 - Only emails are imported. Calendar, contacts, tasks and notes are skipped, as are Deleted Items, Junk E-mail,
   Outbox, RSS Feeds and Sync Issues (`--include-all` imports those too).
 - Original dates, read/unread state and attachments are kept.
@@ -67,3 +69,19 @@ python pst_import.py --user you@example.com "C:\Mail\Archive 2019.pst"          
 python pst_import.py --user you@example.com --upload "C:\Mail\Archive 2019.pst"   # import
 ```
 Password-protected PSTs need the password removed in Outlook first.
+
+# eml_upload
+
+Uploads a folder tree of `.eml` files (e.g. the consolidated archive from `pst_import.py --export`), recreating its
+subfolders under `INBOX/Other/<name>`. Skips emails already on the server, uses each email's own date, and keeps
+`[unread]` files unread. Preview by default; `--upload` to import. Needs `imap_dedupe.py` and `pst_import.py`
+alongside it.
+
+```bash
+# 1. consolidate + dedupe all PSTs (offline)
+python pst_import.py --export "D:\Merged Email" "D:\Email Archive"
+# 2. review D:\Merged Email, delete what you don't want
+# 3. preview, then upload
+python eml_upload.py --user you@example.com --name "Email Archive" "D:\Merged Email"
+python eml_upload.py --user you@example.com --name "Email Archive" --upload "D:\Merged Email"
+```

@@ -14,8 +14,10 @@ if it is in several PSTs, and emails already on the server are skipped. That
 also makes it safe to re-run: an interrupted import just continues. When the
 same email is in several PSTs, the copy from the largest PST is kept.
 
---export FOLDER also saves the merged, deduplicated archive as .eml files.
-Without --user it works offline (preview / export only).
+--export FOLDER is the consolidation step: it merges all the PSTs and writes
+each unique email once as an .eml file, in a folder tree that mirrors the
+PSTs' folders. Review/prune that folder, then upload it with eml_upload.py.
+Without --user it works offline.
 
 SAFE BY DEFAULT: without --upload it only previews what it would do.
 
@@ -27,8 +29,8 @@ Examples
   # Merge + dedupe every PST in a folder and its subfolders - preview only
   python pst_import.py --user me@example.com --name "Email Archive" "\\\\NAS\\Shared\\Email Archive"
 
-  # Same, offline, and save the merged result as .eml files (local backup)
-  python pst_import.py --name "Email Archive" --export "D:\\Merged Email" "\\\\NAS\\Shared\\Email Archive"
+  # Consolidate into a reviewable folder of .eml files (offline), then upload that with eml_upload.py
+  python pst_import.py --export "D:\\Merged Email" "\\\\NAS\\Shared\\Email Archive"
 
   # Upload it
   python pst_import.py --user me@example.com --name "Email Archive" --upload "\\\\NAS\\Shared\\Email Archive"
@@ -568,7 +570,8 @@ def export_eml(export_dir, path_parts, counter, d, raw):
     os.makedirs(folder, exist_ok=True)
     when = d["received"] or d["sent"]
     stamp = when.strftime("%Y-%m-%d") if when else "undated"
-    fn = os.path.join(folder, "%s %06d %s.eml" % (stamp, counter, safe_filename(d["subject"])))
+    unread = "" if d["read"] else " [unread]"
+    fn = os.path.join(folder, "%s %06d %s%s.eml" % (stamp, counter, safe_filename(d["subject"]), unread))
     with open(fn, "wb") as fh:
         fh.write(raw)
     if when:
@@ -599,13 +602,20 @@ def main(argv=None):
     p.add_argument("--allow-copies", action="store_true",
                    help="upload even if the same email already exists on the server")
     p.add_argument("--export", metavar="FOLDER",
-                   help="also save the deduplicated emails as .eml files in FOLDER (a local backup)")
+                   help="consolidate: merge all the PSTs and write each unique email once as an .eml file "
+                        "into FOLDER (must be new or empty). Review it, then upload it with eml_upload.py")
     p.add_argument("--upload", action="store_true", help="actually upload (otherwise preview only)")
     p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     args = p.parse_args(argv)
     args.skip = [] if args.include_all else (args.skip if args.skip is not None else DEFAULT_SKIP)
     if args.upload and not args.user:
         p.error("--upload needs --user")
+    if args.export:
+        if args.upload:
+            p.error("use --export first, review the folder, then upload it with eml_upload.py")
+        if os.path.isdir(args.export) and os.listdir(args.export):
+            sys.exit("The export folder isn't empty: %s\nChoose a new folder (or delete its contents) so the "
+                     "result contains each email only once." % args.export)
 
     try:
         import pypff  # noqa: F401
@@ -667,7 +677,7 @@ def main(argv=None):
     for path, pst, name, folders in plans:
         print("Processing %s ..." % os.path.basename(path))
         for fpath, folder, _ in folders:
-            dest = dest_folder(args.target, name, fpath, delim)
+            dest = ("/".join(fpath) if args.export else dest_folder(args.target, name, fpath, delim))
             row = summary.setdefault(dest, [0, 0, 0, 0, 0])
             for i in range(folder.number_of_sub_messages):
                 try:
@@ -690,7 +700,7 @@ def main(argv=None):
                     seen.add(msgid)
                     if args.export:  # the backup holds the whole merged archive
                         counter += 1
-                        export_eml(args.export, [name] + list(fpath), counter, d, raw)
+                        export_eml(args.export, list(fpath), counter, d, raw)
                     continue
                 if args.upload:
                     up.ensure_folder(dest)
@@ -708,7 +718,7 @@ def main(argv=None):
                 row[0] += 1
                 row[4] += len(raw)
                 if args.export:
-                    export_eml(args.export, [name] + list(fpath), counter, d, raw)
+                    export_eml(args.export, list(fpath), counter, d, raw)
                 if counter % 500 == 0:
                     print("    ... %d emails %s so far" % (counter, "uploaded" if args.upload else "processed"))
             if stop:
@@ -716,9 +726,9 @@ def main(argv=None):
         if stop:
             break
 
-    verb = "uploaded" if args.upload else "to upload"
+    verb = "uploaded" if args.upload else ("unique" if args.export else "to upload")
     print("\nResult (merged across all files):")
-    print("    %-55s %8s %10s %10s %8s %10s" % ("Folder", verb, "dup-archive", "on-server", "failed", "size"))
+    print("    %-55s %8s %10s %10s %8s %10s" % ("Exported folder" if args.export else "Server folder", verb, "dup-archive", "on-server", "failed", "size"))
     tot = [0, 0, 0, 0, 0]
     for dest in sorted(summary):
         row = summary[dest]
@@ -730,7 +740,11 @@ def main(argv=None):
         " and %d already in your mailbox" % tot[2] if args.user else "",
         " %d failed." % tot[3] if tot[3] else ""))
     if args.export:
-        print("Backup copy saved as .eml files in: %s" % os.path.abspath(args.export))
+        print("\nConsolidated archive written to: %s" % os.path.abspath(args.export))
+        print("Review it in File Explorer (double-click an .eml to open it; delete anything you don't want),")
+        print("then preview the upload with:")
+        print('    python eml_upload.py --user YOUR@EMAIL --name "%s" "%s"' % (
+            args.name or os.path.basename(os.path.abspath(args.export)), os.path.abspath(args.export)))
     if errors:
         log_path = os.path.join(os.getcwd(), "pst_import_errors.txt")
         with open(log_path, "w", encoding="utf-8") as fh:
