@@ -7,11 +7,11 @@ The examples assume:
 
 | On your PC (Windows)                     | On the DiskStation           | Inside the container |
 |------------------------------------------|------------------------------|----------------------|
-| `\\Diskstation\Media\Video\Download`     | `/volume1/Media/Video/Download` | `/scripts`        |
-| `\\Diskstation\Shared`                   | `/volume1/Shared`            | `/data/Shared`       |
+| `\\Diskstation\Media\Video\Download`     | `/volume2/Media/Video/Download` | `/scripts`        |
+| `\\Diskstation\Shared`                   | `/volume2/Shared`            | `/data/Shared`       |
 
 If your shared folders are on another volume, check in **File Station → right-click the folder → Properties →
-Location** and change `volume1` below.
+Location** and change `volume2` below.
 
 ## One-time setup
 
@@ -30,8 +30,8 @@ Location** and change `volume1` below.
          command: sleep infinity
          restart: unless-stopped
          volumes:
-           - /volume1/Shared:/data/Shared
-           - /volume1/Media/Video/Download:/scripts
+           - /volume2/Shared:/data/Shared
+           - /volume2/Media/Video/Download:/scripts
      ```
    - Next → Next → **Done**. It downloads Python and starts the container.
 4. **Open a terminal in it:** Container Manager → **Container** → `mailtools` → **Details** (or Action → Open
