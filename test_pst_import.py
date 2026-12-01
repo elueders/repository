@@ -112,5 +112,23 @@ class Helpers(unittest.TestCase):
         self.assertIsNone(pi.decode_body(None, None))
 
 
+class Files(unittest.TestCase):
+    def test_find_psts_recurses_and_sorts_largest_first(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "Laptop"))
+            for rel, size in (("a.pst", 10), ("Laptop/b.PST", 50), ("Laptop/c.ost", 5), ("notes.txt", 99)):
+                with open(os.path.join(tmp, rel), "wb") as fh:
+                    fh.write(b"x" * size)
+            found = pi.find_psts([tmp, os.path.join(tmp, "a.pst")])
+            self.assertEqual([os.path.relpath(f, tmp) for f in found],
+                             [os.path.join("Laptop", "b.PST"), "a.pst", os.path.join("Laptop", "c.ost")])
+
+    def test_safe_filename(self):
+        self.assertEqual(pi.safe_filename('Re: "Q3" <plan>/v2?'), "Re_ _Q3_ _plan_v2_")
+        self.assertEqual(pi.safe_filename(""), "no subject")
+        self.assertEqual(len(pi.safe_filename("x" * 200)), 60)
+
+
 if __name__ == "__main__":
     unittest.main()

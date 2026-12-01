@@ -50,7 +50,10 @@ plus the PST reader, installed once with:
 python -m pip install libpff-python
 ```
 
-- Each PST becomes `INBOX/Other/<pst file name>/<its folders>` (change with `--target` and `--name`).
+- Pass PST/OST files or whole folders (subfolders are searched too).
+- Each PST becomes `INBOX/Other/<pst file name>/<its folders>`. With `--name X`, **all** PSTs are merged into one
+  tree `INBOX/Other/X/...` and each email is uploaded once, even if it's in several PSTs (the copy in the largest PST wins).
+- `--export FOLDER` saves the merged, deduplicated archive as `.eml` files too. Without `--user` it runs offline.
 - Only emails are imported. Calendar, contacts, tasks and notes are skipped, as are Deleted Items, Junk E-mail,
   Outbox, RSS Feeds and Sync Issues (`--include-all` imports those too).
 - Original dates, read/unread state and attachments are kept.
@@ -59,6 +62,7 @@ python -m pip install libpff-python
 - Preview by default; add `--upload` to import. Failures are listed in `pst_import_errors.txt`.
 
 ```bash
+python pst_import.py --user you@example.com --name "Email Archive" "D:\Email Archive"   # merge all, preview
 python pst_import.py --user you@example.com "C:\Mail\Archive 2019.pst"            # preview
 python pst_import.py --user you@example.com --upload "C:\Mail\Archive 2019.pst"   # import
 ```

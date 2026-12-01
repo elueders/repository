@@ -2,14 +2,20 @@
 """
 pst_import.py - upload the emails in Outlook .pst / .ost files to an IMAP account.
 
-Each PST becomes a folder tree on the server, by default:
+Give it PST files or whole folders (searched including subfolders). By default
+each PST becomes its own folder tree on the server:
     INBOX/Other/<pst file name>/<the PST's own folders>
-(change with --target and --name). Only emails are imported - calendar items,
-contacts, tasks and notes are skipped. Original dates, read/unread state and
-attachments are kept.
+With --name, ALL the PSTs are merged into one tree, INBOX/Other/<name>/...
+Only emails are imported - calendar items, contacts, tasks and notes are
+skipped. Original dates, read/unread state and attachments are kept.
 
-Emails that are already on the server (same Message-ID, in any folder) are
-skipped, so it is safe to run again: an interrupted import just continues.
+Duplicates are removed: an email (same Message-ID) is uploaded only once even
+if it is in several PSTs, and emails already on the server are skipped. That
+also makes it safe to re-run: an interrupted import just continues. When the
+same email is in several PSTs, the copy from the largest PST is kept.
+
+--export FOLDER also saves the merged, deduplicated archive as .eml files.
+Without --user it works offline (preview / export only).
 
 SAFE BY DEFAULT: without --upload it only previews what it would do.
 
@@ -18,14 +24,17 @@ and imap_dedupe.py in the same folder as this script.
 
 Examples
 --------
-  # Preview (nothing is uploaded)
-  python pst_import.py --user me@example.com "C:\\Mail\\Old Archive.pst"
+  # Merge + dedupe every PST in a folder and its subfolders - preview only
+  python pst_import.py --user me@example.com --name "Email Archive" "\\\\NAS\\Shared\\Email Archive"
 
-  # Upload two PSTs
-  python pst_import.py --user me@example.com --upload archive2019.pst archive2020.pst
+  # Same, offline, and save the merged result as .eml files (local backup)
+  python pst_import.py --name "Email Archive" --export "D:\\Merged Email" "\\\\NAS\\Shared\\Email Archive"
 
-  # Put a PST somewhere else, under a different name
-  python pst_import.py --user me@example.com --target INBOX/Archive --name 2019 --upload old.pst
+  # Upload it
+  python pst_import.py --user me@example.com --name "Email Archive" --upload "\\\\NAS\\Shared\\Email Archive"
+
+  # One PST, own folder named after the file
+  python pst_import.py --user me@example.com --upload "C:\\Mail\\Old Archive.pst"
 """
 
 import argparse
@@ -491,13 +500,38 @@ class Uploader:
 
 # --------------------------------------------------------------------------- main
 
+PST_EXTENSIONS = (".pst", ".ost")
+
+
+def find_psts(paths):
+    """Expand folders (recursively) into PST/OST files; largest first, no repeats."""
+    found = []
+    for path in paths:
+        if os.path.isdir(path):
+            for dirpath, dirnames, filenames in os.walk(path):
+                dirnames.sort()
+                for fn in sorted(filenames):
+                    if fn.lower().endswith(PST_EXTENSIONS):
+                        found.append(os.path.join(dirpath, fn))
+        elif os.path.isfile(path):
+            found.append(path)
+        else:
+            sys.exit("Not found: %s" % path)
+    unique = []
+    for f in found:
+        if os.path.abspath(f) not in {os.path.abspath(u) for u in unique}:
+            unique.append(f)
+    # Largest (usually most complete) archive first: when the same email is in two PSTs,
+    # the copy that is kept is the one from the larger file, in that file's folder.
+    return sorted(unique, key=lambda f: -os.path.getsize(f))
+
+
 def plan_pst(path, args):
-    """Open a PST and return (name, [(path_tuple, folder, n_mail)], skipped_folders)."""
+    """Open a PST and return (pst, [(path_tuple, folder, n_mail)], skipped_folders)."""
     import pypff
     pst = pypff.file()
     pst.open(path)
     root = mail_root(pst)
-    name = args.name if args.name and len(args.pst) == 1 else os.path.splitext(os.path.basename(path))[0]
     folders, skipped_list = [], []
     for fpath, folder in walk(root):
         n = 0
@@ -513,35 +547,65 @@ def plan_pst(path, args):
             skipped_list.append(("/".join(fpath), n))
         else:
             folders.append((fpath, folder, n))
-    return pst, name, folders, skipped_list
+    return pst, folders, skipped_list
 
 
 def human(n):
     return dd.human(n)
 
 
+_BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def safe_filename(text, limit=60):
+    text = _BAD_FILENAME.sub("_", text or "").strip(" .")
+    return (text[:limit].rstrip(" .") or "no subject")
+
+
+def export_eml(export_dir, path_parts, counter, d, raw):
+    """Write one email as an .eml file into export_dir/<folders>/."""
+    folder = os.path.join(export_dir, *[safe_filename(p, 80) for p in path_parts])
+    os.makedirs(folder, exist_ok=True)
+    when = d["received"] or d["sent"]
+    stamp = when.strftime("%Y-%m-%d") if when else "undated"
+    fn = os.path.join(folder, "%s %06d %s.eml" % (stamp, counter, safe_filename(d["subject"])))
+    with open(fn, "wb") as fh:
+        fh.write(raw)
+    if when:
+        try:
+            ts = when.timestamp()
+            os.utime(fn, (ts, ts))
+        except (OverflowError, OSError, ValueError):
+            pass
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Upload emails from Outlook PST/OST files to IMAP.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
                                 epilog=__doc__.split("Examples", 1)[1])
-    p.add_argument("pst", nargs="+", help="PST/OST file(s) to import")
+    p.add_argument("pst", nargs="+", help="PST/OST file(s), or folder(s) to search for them (incl. subfolders)")
     p.add_argument("--host", default="netsol-imap-oxcs.hostingplatform.com", help="IMAP server")
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--starttls", action="store_true")
     p.add_argument("--timeout", type=float, default=30)
-    p.add_argument("--user", required=True, help="login / email address")
+    p.add_argument("--user", help="login / email address (leave out to work offline: preview/--export only)")
     p.add_argument("--target", default="INBOX/Other",
-                   help="server folder to put each PST under (default INBOX/Other)")
-    p.add_argument("--name", help="folder name for the PST (default: the PST file name; only with one PST)")
+                   help="server folder to put the import under (default INBOX/Other)")
+    p.add_argument("--name", help="merge ALL the PSTs into one folder tree with this name. Without it, "
+                                  "each PST gets its own folder named after the file")
     p.add_argument("--skip", action="append", default=None,
                    help="PST folder name to skip (repeatable). Default: %s" % ", ".join(DEFAULT_SKIP))
     p.add_argument("--include-all", action="store_true", help="don't skip Deleted Items, Junk E-mail, etc.")
     p.add_argument("--allow-copies", action="store_true",
                    help="upload even if the same email already exists on the server")
+    p.add_argument("--export", metavar="FOLDER",
+                   help="also save the deduplicated emails as .eml files in FOLDER (a local backup)")
     p.add_argument("--upload", action="store_true", help="actually upload (otherwise preview only)")
     p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     args = p.parse_args(argv)
     args.skip = [] if args.include_all else (args.skip if args.skip is not None else DEFAULT_SKIP)
+    if args.upload and not args.user:
+        p.error("--upload needs --user")
 
     try:
         import pypff  # noqa: F401
@@ -549,19 +613,26 @@ def main(argv=None):
         sys.exit("The PST reader isn't installed. Run this once, then try again:\n"
                  "    python -m pip install libpff-python")
 
-    for path in args.pst:
-        if not os.path.isfile(path):
-            sys.exit("File not found: %s" % path)
+    files = find_psts(args.pst)
+    if not files:
+        sys.exit("No .pst or .ost files found in: %s" % ", ".join(args.pst))
+    print("Found %d Outlook file(s), %s in total:" % (len(files), human(sum(os.path.getsize(f) for f in files))))
+    for f in files:
+        print("    %10s  %s" % (human(os.path.getsize(f)), f))
 
+    errors = []
     plans = []
-    for path in args.pst:
-        print("Reading %s ..." % path)
+    for path in files:
+        print("\nReading %s ..." % path)
         try:
-            pst, name, folders, skipped_list = plan_pst(path, args)
+            pst, folders, skipped_list = plan_pst(path, args)
         except Exception as exc:
-            sys.exit("Could not open %s: %s\n(Password-protected PSTs must have the password removed in "
-                     "Outlook first.)" % (path, exc))
-        plans.append((path, pst, name, folders, skipped_list))
+            print("    ! could not open it (%s) - skipping this file. Password-protected PSTs must have "
+                  "the password removed in Outlook first." % exc)
+            errors.append("%s | could not open: %s" % (path, exc))
+            continue
+        name = args.name or os.path.splitext(os.path.basename(path))[0]
+        plans.append((path, pst, name, folders))
         for fpath, _, n in folders:
             print("    %-50s %6d emails" % ("/".join(fpath), n))
         if not folders and not skipped_list:
@@ -569,29 +640,35 @@ def main(argv=None):
         for fname, n in skipped_list:
             print("    %-50s %6d emails  (skipped - use --include-all to import)" % (fname, n))
 
-    up = Uploader(args)
-    known = set()
-    if not args.allow_copies:
-        print("\nChecking which emails are already on the server (this can take a few minutes) ...")
-        known = up.existing_message_ids(sorted(up.folders))
-        print("    %d emails on the server" % len(known))
+    up = None
+    delim = "/"
+    on_server = set()
+    if args.user:
+        up = Uploader(args)
+        delim = up.delim
+        if not args.allow_copies:
+            print("\nChecking which emails are already on the server (this can take a few minutes) ...")
+            on_server = up.existing_message_ids(sorted(up.folders))
+            print("    %d emails on the server" % len(on_server))
 
+    print()
     if args.upload:
-        print()
         if not args.yes and input("Upload now? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Aborted.")
             return 1
     else:
-        print("\nPREVIEW - nothing will be uploaded. Add --upload to import.\n")
+        print("PREVIEW - nothing will be uploaded.%s\n" % (
+            " Add --upload to import." if args.user else " (offline: add --user to compare with your mailbox)"))
 
-    errors = []
-    totals = {"new": 0, "dupe": 0, "bytes": 0, "failed": 0}
-    log_path = os.path.join(os.getcwd(), "pst_import_errors.txt")
-    for path, pst, name, folders, _ in plans:
-        print("%s -> %s" % (os.path.basename(path), dest_folder(args.target, name, (), up.delim)))
+    seen = set()        # Message-IDs already handled in this run (duplicates between/within PSTs)
+    summary = {}        # dest folder -> [new, dup_in_archive, dup_on_server, failed, bytes]
+    counter = 0
+    stop = False
+    for path, pst, name, folders in plans:
+        print("Processing %s ..." % os.path.basename(path))
         for fpath, folder, _ in folders:
-            dest = dest_folder(args.target, name, fpath, up.delim)
-            new = dupe = failed = size = 0
+            dest = dest_folder(args.target, name, fpath, delim)
+            row = summary.setdefault(dest, [0, 0, 0, 0, 0])
             for i in range(folder.number_of_sub_messages):
                 try:
                     item = folder.get_sub_message(i)
@@ -601,47 +678,69 @@ def main(argv=None):
                     msg = build_mime(d)
                     raw = to_bytes(msg)
                 except Exception as exc:
-                    failed += 1
-                    errors.append("%s | item %d | could not read: %s" % (dest, i, exc))
+                    row[3] += 1
+                    errors.append("%s | %s | item %d | could not read: %s" % (path, "/".join(fpath), i, exc))
                     continue
                 msgid = message_id_of(msg)
-                if msgid in known:
-                    dupe += 1
+                if msgid in seen:
+                    row[1] += 1
+                    continue
+                if msgid in on_server:
+                    row[2] += 1
+                    seen.add(msgid)
+                    if args.export:  # the backup holds the whole merged archive
+                        counter += 1
+                        export_eml(args.export, [name] + list(fpath), counter, d, raw)
                     continue
                 if args.upload:
                     up.ensure_folder(dest)
                     err = up.append(dest, raw, d["received"], d["read"])
                     if err:
-                        failed += 1
+                        row[3] += 1
                         errors.append("%s | %s | %s" % (dest, d["subject"], err))
                         if "quota" in err.lower():
                             print("    Server says the mailbox is full - stopping.")
+                            stop = True
                             break
                         continue
-                known.add(msgid)
-                new += 1
-                size += len(raw)
-                if args.upload and new % 200 == 0:
-                    print("    ... %s: %d uploaded" % (dest, new))
-            print("    %-55s %6d %s, %5d already on server%s  (%s)" % (
-                dest, new, "uploaded" if args.upload else "to upload", dupe,
-                ", %d failed" % failed if failed else "", human(size)))
-            totals["new"] += new
-            totals["dupe"] += dupe
-            totals["failed"] += failed
-            totals["bytes"] += size
+                seen.add(msgid)
+                counter += 1
+                row[0] += 1
+                row[4] += len(raw)
+                if args.export:
+                    export_eml(args.export, [name] + list(fpath), counter, d, raw)
+                if counter % 500 == 0:
+                    print("    ... %d emails %s so far" % (counter, "uploaded" if args.upload else "processed"))
+            if stop:
+                break
+        if stop:
+            break
 
-    print("\n%s: %d emails (%s), %d already on the server, %d failed." % (
-        "Uploaded" if args.upload else "Would upload", totals["new"], human(totals["bytes"]),
-        totals["dupe"], totals["failed"]))
+    verb = "uploaded" if args.upload else "to upload"
+    print("\nResult (merged across all files):")
+    print("    %-55s %8s %10s %10s %8s %10s" % ("Folder", verb, "dup-archive", "on-server", "failed", "size"))
+    tot = [0, 0, 0, 0, 0]
+    for dest in sorted(summary):
+        row = summary[dest]
+        tot = [a + b for a, b in zip(tot, row)]
+        print("    %-55s %8d %10d %10d %8d %10s" % (dest, row[0], row[1], row[2], row[3], human(row[4])))
+    print("    %-55s %8d %10d %10d %8d %10s" % ("TOTAL", tot[0], tot[1], tot[2], tot[3], human(tot[4])))
+    print("\n%d unique emails %s (%s). Skipped %d duplicates within the archive files%s.%s" % (
+        tot[0], verb, human(tot[4]), tot[1],
+        " and %d already in your mailbox" % tot[2] if args.user else "",
+        " %d failed." % tot[3] if tot[3] else ""))
+    if args.export:
+        print("Backup copy saved as .eml files in: %s" % os.path.abspath(args.export))
     if errors:
+        log_path = os.path.join(os.getcwd(), "pst_import_errors.txt")
         with open(log_path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(errors) + "\n")
         print("Details of failures: %s" % log_path)
-    try:
-        up.conn.logout()
-    except Exception:
-        pass
+    if up:
+        try:
+            up.conn.logout()
+        except Exception:
+            pass
     return 0
 
 
