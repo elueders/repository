@@ -24,8 +24,13 @@ LOG="/scripts/upload.log"
 
 cd /scripts
 if [ ! -d "$FOLDER" ]; then echo "Folder not found: $FOLDER"; exit 1; fi
-read -rsp "Password for $USER_EMAIL: " IMAP_PASSWORD; echo
-export IMAP_PASSWORD
+for attempt in 1 2 3; do
+    read -rsp "Password for $USER_EMAIL: " IMAP_PASSWORD; echo
+    export IMAP_PASSWORD
+    if python imap_dedupe.py --user "$USER_EMAIL" --check-login; then break; fi
+    if [ "$attempt" = 3 ]; then echo "Login failed 3 times - giving up."; exit 1; fi
+    echo "Wrong password? Please try again."
+done
 if [ "$MODE" = "upload" ]; then
     if is_running "eml_upload.py"; then
         echo "An upload is already running. Watch it with:  bash /scripts/nas_status.sh"; exit 1

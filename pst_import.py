@@ -653,6 +653,15 @@ def main(argv=None):
         sys.exit("The PST reader isn't installed. Run this once, then try again:\n"
                  "    python -m pip install libpff-python")
 
+    if args.user:
+        # Ask for (and check) the password now, not after hours of reading the PSTs.
+        # The connection is closed again; it is reopened with the same password later.
+        probe = dd.connect(args)
+        try:
+            probe.logout()
+        except Exception:
+            pass
+
     files = find_psts(args.pst, args.types)
     if not files:
         sys.exit("No Outlook data files (%s) found in: %s" % (args.types, ", ".join(args.pst)))

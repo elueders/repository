@@ -20,7 +20,8 @@ python3 imap_dedupe.py --host imap.example.com --user you@example.com --all-fold
 #    Or delete directly:
 python3 imap_dedupe.py --host imap.example.com --user you@example.com --folder INBOX --delete
 ```
-The password is read from `IMAP_PASSWORD` or prompted for. Most big providers need an **app password**
+The password is read from `IMAP_PASSWORD` or prompted for; a mistyped password is asked for again (3 attempts).
+`--check-login` only tests that the username and password work. Most big providers need an **app password**
 (Gmail, Yahoo, iCloud; Outlook.com may require OAuth and not allow passwords at all).
 
 `--host` defaults to Network Solutions (`netsol-imap-oxcs.hostingplatform.com`, port 993, SSL), so Network Solutions users only need `--user`.
@@ -42,7 +43,7 @@ See [SYNOLOGY.md](SYNOLOGY.md).
 
 ## Tests
 ```bash
-python3 -m unittest test_imap_dedupe test_pst_import test_eml_upload
+python3 -m unittest test_imap_dedupe test_pst_import test_eml_upload test_login
 ```
 
 # pst_import

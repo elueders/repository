@@ -312,17 +312,18 @@ def parse_args(argv=None):
     p.add_argument("-v", "--verbose", type=int, nargs="?", const=10, default=0, metavar="N",
                    help="show the first N duplicate groups per folder (default 10)")
     p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p.add_argument("--check-login", action="store_true",
+                   help="only check that the username/password work, then exit")
     p.add_argument("--report", action="store_true",
                    help="only show storage used and the size of each folder (changes nothing)")
     p.add_argument("--timeout", type=float, default=30, help="connection timeout in seconds (default 30)")
     return p.parse_args(argv)
 
 
-def connect(args, password=None, quiet=False):
-    """Connect and log in. The password is remembered on args for reconnects."""
-    port = args.port or (143 if args.starttls else 993)
-    if not quiet:
-        print("Connecting to %s:%d ..." % (args.host, port))
+LOGIN_ATTEMPTS = 3
+
+
+def _open(args, port):
     try:
         if args.starttls:
             conn = imaplib.IMAP4(args.host, port, timeout=args.timeout)
@@ -336,19 +337,48 @@ def connect(args, password=None, quiet=False):
                  % (args.host, port, exc, port))
     # Connected: no timeout for the (possibly long) mailbox scan itself.
     conn.sock.settimeout(None)
-    password = (password or getattr(args, "password", None) or os.environ.get("IMAP_PASSWORD")
-                or getpass.getpass("Password for %s: " % args.user))
-    try:
-        conn.login(args.user, password)
-    except imaplib.IMAP4.error as exc:
-        sys.exit("Login failed for %s: %s\nCheck your username and password." % (args.user, exc))
-    args.password = password
     return conn
+
+
+def connect(args, password=None, quiet=False, attempts=LOGIN_ATTEMPTS):
+    """
+    Connect and log in. The password is remembered on args for reconnects.
+    A typed password that is wrong is asked for again (up to `attempts` times);
+    a password given via IMAP_PASSWORD (or a remembered one) is not re-asked.
+    """
+    port = args.port or (143 if args.starttls else 993)
+    if not quiet:
+        print("Connecting to %s:%d ..." % (args.host, port))
+    given = password or getattr(args, "password", None) or os.environ.get("IMAP_PASSWORD")
+    for attempt in range(1, attempts + 1):
+        conn = _open(args, port)
+        pw = given or getpass.getpass("Password for %s: " % args.user)
+        try:
+            conn.login(args.user, pw)
+        except imaplib.IMAP4.error as exc:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+            if given:
+                sys.exit("Login failed for %s: %s\nCheck your username and password." % (args.user, exc))
+            if attempt == attempts:
+                sys.exit("Login failed %d times for %s - giving up. Check your username and password."
+                         % (attempts, args.user))
+            print("Login failed - wrong password? Please try again (%d attempt%s left)."
+                  % (attempts - attempt, "s" if attempts - attempt > 1 else ""))
+            continue
+        args.password = pw
+        return conn
 
 
 def main(argv=None):
     args = parse_args(argv)
     conn = connect(args)
+    if args.check_login:
+        print("Login OK.")
+        conn.logout()
+        return 0
     try:
         capabilities = {c.decode().upper() if isinstance(c, bytes) else c.upper()
                         for c in conn.capabilities}
