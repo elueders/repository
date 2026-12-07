@@ -79,7 +79,8 @@ Password-protected PSTs need the password removed in Outlook first.
 # eml_upload
 
 Uploads a folder tree of `.eml` files (e.g. the consolidated archive from `pst_import.py --export`), recreating its
-subfolders under `INBOX/Other/<name>`. Skips emails already on the server, uses each email's own date, and keeps
+subfolders under `INBOX/Other/<name>` (or, with `--into-mailbox`, back into your existing folders: Inbox → INBOX,
+Sent Items → Sent, subfolders matched by name). Skips emails already on the server, uses each email's own date, and keeps
 `[unread]` files unread. Preview by default; `--upload` to import. Needs `imap_dedupe.py` and `pst_import.py`
 alongside it.
 

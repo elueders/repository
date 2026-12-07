@@ -23,6 +23,9 @@ Examples
 
   # Upload
   python eml_upload.py --user me@example.com --name "Email Archive" --upload "D:\\Merged Email"
+
+  # Put the emails back into your existing folders (Inbox, Sent, subfolders) instead
+  python eml_upload.py --user me@example.com --into-mailbox --upload "D:\\Merged OST"
 """
 
 import argparse
@@ -57,6 +60,42 @@ def read_eml(path):
     return raw, msgid, when, "[unread]" not in os.path.basename(path)
 
 
+# Outlook/other names for the special folders, and the IMAP SPECIAL-USE flag of each
+SPECIAL = {
+    "\\sent": ("sent", "sent items", "sent messages", "sent mail", "gesendete elemente"),
+    "\\drafts": ("drafts",),
+    "\\trash": ("trash", "deleted items", "deleted messages"),
+    "\\junk": ("junk", "junk e-mail", "junk email", "spam"),
+}
+
+
+def mailbox_folder(parts, server_folders, flags, delim):
+    """
+    Map an exported folder path onto the existing mailbox: "Inbox/..." -> "INBOX/...",
+    "Sent Items" -> the server's Sent folder, and otherwise the existing folder with the
+    same name (ignoring upper/lower case). Folders that don't exist yet are created.
+    """
+    if not parts:
+        return "INBOX"
+    first, rest = parts[0], list(parts[1:])
+    low = first.strip().lower()
+    if low == "inbox":
+        first = "INBOX"
+    else:
+        for flag, names in SPECIAL.items():
+            if low in names:
+                flagged = sorted(n for n, f in flags.items() if flag in f and delim not in n)
+                same = sorted(n for n in server_folders if n.lower() in names and delim not in n)
+                if flagged or same:
+                    first = (flagged or same)[0]
+                    break
+    encoded = [first if first == "INBOX" or first in server_folders else pi.imap_utf7(first)]
+    encoded += [pi.imap_utf7(p.replace(delim, "-").strip() or "Unnamed") for p in rest]
+    path = delim.join(encoded)
+    by_lower = {n.lower(): n for n in server_folders}
+    return by_lower.get(path.lower(), path)
+
+
 def scan(root):
     """Yield (relative_folder_parts, [eml paths]) for every folder containing .eml files."""
     for dirpath, dirnames, filenames in os.walk(root):
@@ -80,6 +119,9 @@ def main(argv=None):
     p.add_argument("--user", required=True, help="login / email address")
     p.add_argument("--target", default="INBOX/Other", help="server folder to upload under (default INBOX/Other)")
     p.add_argument("--name", help="folder name on the server (default: the local folder's name)")
+    p.add_argument("--into-mailbox", action="store_true",
+                   help="put emails into your existing folders (Inbox -> INBOX, Sent Items -> Sent, "
+                        "subfolders by name) instead of under --target/--name")
     p.add_argument("--allow-copies", action="store_true",
                    help="upload even if the same email already exists on the server")
     p.add_argument("--upload", action="store_true", help="actually upload (otherwise preview only)")
@@ -113,7 +155,10 @@ def main(argv=None):
 
     errors, summary, seen, done, stop = [], {}, set(), 0, False
     for parts, paths in folders:
-        dest = pi.dest_folder(args.target, name, parts, up.delim)
+        if args.into_mailbox:
+            dest = mailbox_folder(parts, up.folders, up.flags, up.delim)
+        else:
+            dest = pi.dest_folder(args.target, name, parts, up.delim)
         row = summary.setdefault(dest, [0, 0, 0, 0])  # new, already on server/dupe, failed, bytes
         for path in paths:
             try:

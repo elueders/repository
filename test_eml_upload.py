@@ -35,5 +35,37 @@ class EmlRoundTrip(unittest.TestCase):
             self.assertEqual(list(eu.scan(tmp))[0][0], ())
 
 
+class IntoMailbox(unittest.TestCase):
+    server = {"INBOX", "INBOX/Other", "INBOX/Other/Ericsson", "Sent", "Drafts", "Trash", "Junk",
+              "INBOX/Receipts/Home Depot"}
+    flags = {"Sent": {"\\sent", "\\haschildren"}, "Drafts": {"\\drafts"}, "Trash": {"\\trash"},
+             "Junk": {"\\junk"}}
+
+    def m(self, *parts):
+        return eu.mailbox_folder(parts, self.server, self.flags, "/")
+
+    def test_inbox_and_existing_subfolders_case_insensitive(self):
+        self.assertEqual(self.m("Inbox"), "INBOX")
+        self.assertEqual(self.m(), "INBOX")
+        self.assertEqual(self.m("Inbox", "Other", "Ericsson"), "INBOX/Other/Ericsson")
+        self.assertEqual(self.m("inbox", "other", "ericsson"), "INBOX/Other/Ericsson")
+        self.assertEqual(self.m("Inbox", "Receipts", "Home Depot"), "INBOX/Receipts/Home Depot")
+
+    def test_special_folders(self):
+        self.assertEqual(self.m("Sent Items"), "Sent")
+        self.assertEqual(self.m("Sent"), "Sent")
+        self.assertEqual(self.m("Sent Items", "2019"), "Sent/2019")
+        self.assertEqual(self.m("Deleted Items"), "Trash")
+        self.assertEqual(self.m("Junk E-mail"), "Junk")
+
+    def test_unknown_folders_are_new(self):
+        self.assertEqual(self.m("Inbox", "Brand New"), "INBOX/Brand New")
+        self.assertEqual(self.m("Projects", "Größe"), "Projects/Gr&APYA3w-e")
+
+    def test_special_by_name_when_server_has_no_flags(self):
+        self.assertEqual(eu.mailbox_folder(("Sent Items",), {"INBOX", "Sent Messages"}, {}, "/"), "Sent Messages")
+        self.assertEqual(eu.mailbox_folder(("Sent Items",), {"INBOX"}, {}, "/"), "Sent Items")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -433,6 +433,7 @@ class Uploader:
         self.args = args
         self.conn = dd.connect(args)
         self.folders = set()
+        self.flags = {}
         self.delim = "/"
         self.refresh_folders()
 
@@ -446,6 +447,7 @@ class Uploader:
             parsed = dd.parse_list_line(line)
             if parsed:
                 self.folders.add(parsed[1])
+                self.flags[parsed[1]] = {f.lower() for f in parsed[0]}
 
     def reconnect(self):
         print("    connection lost - reconnecting ...")
