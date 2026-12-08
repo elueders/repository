@@ -449,26 +449,55 @@ class Uploader:
                 self.folders.add(parsed[1])
                 self.flags[parsed[1]] = {f.lower() for f in parsed[0]}
 
-    def reconnect(self):
+    RETRIES = 4
+
+    def reconnect(self, attempt=1):
+        """Open a fresh connection (the server may drop idle or flaky connections)."""
         print("    connection lost - reconnecting ...")
         try:
             self.conn.logout()
         except Exception:
             pass
-        time.sleep(5)
-        self.conn = dd.connect(self.args, quiet=True)
+        for tries in range(1, self.RETRIES + 1):
+            time.sleep(5 * attempt * tries)
+            try:
+                self.conn = dd.connect(self.args, quiet=True)
+                return
+            except SystemExit:  # dd.connect exits when the server can't be reached
+                if tries == self.RETRIES:
+                    raise
+                print("    server not reachable yet - trying again ...")
+
+    def _call(self, fn):
+        """Run fn(conn); if the connection drops, reconnect and try again (a few times)."""
+        for attempt in range(1, self.RETRIES + 1):
+            try:
+                return fn(self.conn)
+            except (imaplib.IMAP4.abort, OSError):
+                if attempt == self.RETRIES:
+                    raise
+                self.reconnect(attempt)
+
+    def ensure_alive(self):
+        """Make sure the connection still works, e.g. after waiting for a "Continue?" answer."""
+        self._call(lambda c: c.noop())
 
     def existing_message_ids(self, folders):
-        ids = set()
-        for folder in folders:
-            typ, _ = self.conn.select(dd.quote_mailbox(folder), readonly=True)
+        def scan(conn, folder):
+            found = set()
+            typ, _ = conn.select(dd.quote_mailbox(folder), readonly=True)
             if typ != "OK":
-                continue
-            for _, _, hdr in dd.fetch_headers(self.conn):
+                return found
+            for _, _, hdr in dd.fetch_headers(conn):
                 msgid = dd._norm(email.message_from_bytes(hdr).get("Message-ID"))
                 if msgid:
-                    ids.add(msgid)
-            self.conn.close()
+                    found.add(msgid)
+            conn.close()
+            return found
+
+        ids = set()
+        for folder in folders:
+            ids |= self._call(lambda c: scan(c, folder))
         return ids
 
     def ensure_folder(self, name):
@@ -479,28 +508,23 @@ class Uploader:
             sub = self.delim.join(parts[:i])
             if sub in self.folders:
                 continue
-            typ, data = self.conn.create(dd.quote_mailbox(sub))
+            typ, data = self._call(lambda c: c.create(dd.quote_mailbox(sub)))
             if typ != "OK" and b"exist" not in b" ".join(x for x in data if isinstance(x, bytes)).lower():
                 raise RuntimeError("Could not create folder %s: %r" % (sub, data))
-            self.conn.subscribe(dd.quote_mailbox(sub))
+            self._call(lambda c: c.subscribe(dd.quote_mailbox(sub)))
             self.folders.add(sub)
 
     def append(self, folder, raw, date, seen):
+        """Upload one email. Returns None on success, else the error text."""
         flags = r"(\Seen)" if seen else None
         when = imaplib.Time2Internaldate(date) if date else None
-        for attempt in (1, 2):
-            try:
-                typ, data = self.conn.append(dd.quote_mailbox(folder), flags, when, raw)
-                if typ != "OK":
-                    return " ".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x)
-                                    for x in data)
-                return None
-            except (imaplib.IMAP4.abort, OSError) as exc:
-                if attempt == 2:
-                    return str(exc)
-                self.reconnect()
-            except imaplib.IMAP4.error as exc:
-                return str(exc)
+        try:
+            typ, data = self._call(lambda c: c.append(dd.quote_mailbox(folder), flags, when, raw))
+        except (imaplib.IMAP4.abort, OSError, imaplib.IMAP4.error) as exc:
+            return str(exc)
+        if typ != "OK":
+            return " ".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x) for x in data)
+        return None
 
 
 # --------------------------------------------------------------------------- main
@@ -707,6 +731,7 @@ def main(argv=None):
         if not args.yes and input("Upload now? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Aborted.")
             return 1
+        up.ensure_alive()
     else:
         print("PREVIEW - nothing will be uploaded.%s\n" % (
             " Add --upload to import." if args.user else " (offline: add --user to compare with your mailbox)"))

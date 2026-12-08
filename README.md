@@ -43,7 +43,7 @@ See [SYNOLOGY.md](SYNOLOGY.md).
 
 ## Tests
 ```bash
-python3 -m unittest test_imap_dedupe test_pst_import test_eml_upload test_login
+python3 -m unittest test_imap_dedupe test_pst_import test_eml_upload test_login test_reconnect
 ```
 
 # pst_import

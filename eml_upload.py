@@ -150,6 +150,7 @@ def main(argv=None):
         if not args.yes and input("Upload %d emails now? [y/N] " % n_files).strip().lower() not in ("y", "yes"):
             print("Aborted.")
             return 1
+        up.ensure_alive()  # the server may have closed the connection while we waited
     else:
         print("PREVIEW - nothing will be uploaded. Add --upload to import.\n")
 
