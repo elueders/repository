@@ -26,6 +26,9 @@ The password is read from `IMAP_PASSWORD` or prompted for; a mistyped password i
 
 `--host` defaults to Network Solutions (`netsol-imap-oxcs.hostingplatform.com`, port 993, SSL), so Network Solutions users only need `--user`.
 
+`--match loose` instead treats emails in the same folder as duplicates when sender, recipients, subject and
+timestamp (to the minute) match, even if their Message-IDs differ.
+
 Other options: `--folder NAME` (repeatable), `--exclude NAME`, `--ignore-size`, `--starttls`, `--port`, `--timeout`, `--yes`.
 
 ## Storage report

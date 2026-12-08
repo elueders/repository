@@ -31,8 +31,11 @@ for. For Gmail / Outlook / iCloud / Yahoo you normally need an "app password".
 """
 
 import argparse
+import datetime
 import email
+import email.header
 import email.policy
+import email.utils
 import getpass
 import hashlib
 import imaplib
@@ -74,9 +77,41 @@ def _norm(value):
     return " ".join(str(value or "").split()).lower()
 
 
-def message_key(header_bytes, size, ignore_size=False):
+def _decoded(value):
+    try:
+        return _norm(str(email.header.make_header(email.header.decode_header(str(value or "")))))
+    except Exception:
+        return _norm(value)
+
+
+def _addresses(*values):
+    return tuple(sorted({a.lower() for _, a in email.utils.getaddresses([str(v) for v in values if v]) if a}))
+
+
+def loose_key(msg):
+    """
+    Identity that ignores the Message-ID: same timestamp (to the minute, any time zone),
+    same sender, same recipients (To + Cc) and same subject. None if there's too little to go on.
+    """
+    try:
+        dt = email.utils.parsedate_to_datetime(msg.get("Date")) if msg.get("Date") else None
+    except (TypeError, ValueError, IndexError):
+        dt = None
+    sender = _addresses(msg.get("From"))
+    if dt is None or not sender:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(datetime.timezone.utc)
+    rcpts = _addresses(msg.get("To"), msg.get("Cc"))
+    return "loose:" + "\x00".join([dt.strftime("%Y-%m-%d %H:%M"), ",".join(sender), ",".join(rcpts),
+                                    _decoded(msg.get("Subject"))])
+
+
+def message_key(header_bytes, size, ignore_size=False, match="id"):
     """Build a duplicate-detection key from raw header bytes and message size."""
     msg = email.message_from_bytes(header_bytes, policy=email.policy.compat32)
+    if match == "loose":
+        return loose_key(msg)
     msgid = _norm(msg.get("Message-ID"))
     size_part = "" if ignore_size else str(size)
     if msgid:
@@ -103,14 +138,14 @@ def parse_fetch_response(data):
     return out
 
 
-def find_duplicates(messages, ignore_size=False):
+def find_duplicates(messages, ignore_size=False, match="id"):
     """
     messages: iterable of (uid, size, header_bytes)
     returns:  list of (kept_uid, [duplicate_uids]) groups
     """
     groups = OrderedDict()
     for uid, size, hdr in sorted(messages, key=lambda m: m[0]):
-        key = message_key(hdr, size, ignore_size)
+        key = message_key(hdr, size, ignore_size, match)
         if key is None:
             continue
         groups.setdefault(key, []).append(uid)
@@ -193,7 +228,7 @@ def process_folder(conn, folder, args, capabilities):
         print("  ! could not open %s: %r" % (folder, data))
         return 0
     messages = fetch_headers(conn)
-    groups = find_duplicates(messages, args.ignore_size)
+    groups = find_duplicates(messages, args.ignore_size, getattr(args, "match", "id"))
     dupes = sorted(u for _, d in groups for u in d)
     print("%-40s %6d messages, %5d duplicates" % (folder, len(messages), len(dupes)))
 
@@ -304,6 +339,9 @@ def parse_args(argv=None):
     p.add_argument("--folder", action="append", default=[], help="folder to scan (repeatable, default INBOX)")
     p.add_argument("--all-folders", action="store_true", help="scan every selectable folder")
     p.add_argument("--exclude", action="append", default=[], help="folder to skip (repeatable)")
+    p.add_argument("--match", choices=("id", "loose"), default="id",
+                   help="id (default): same Message-ID (and size). loose: same sender, recipients, subject "
+                        "and timestamp to the minute, even if the Message-IDs differ")
     p.add_argument("--ignore-size", action="store_true",
                    help="match on Message-ID alone, even if message sizes differ")
     action = p.add_mutually_exclusive_group()

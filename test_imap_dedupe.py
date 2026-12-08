@@ -73,6 +73,20 @@ class Tests(unittest.TestCase):
     def test_empty_headers_never_match(self):
         self.assertEqual(d.find_duplicates([(1, 10, b"\r\n"), (2, 10, b"\r\n")]), [])
 
+    def test_loose_match_ignores_message_id(self):
+        def h(mid, date="Mon, 1 Jun 2015 10:00:12 -0500", to="Bob <bob@y.com>", subj="Lunch?"):
+            return ("Message-ID: <%s>\r\nFrom: Erik <ERIK@x.us>\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n\r\n"
+                    % (mid, to, subj, date)).encode()
+        msgs = [(1, 100, h("a@x")),
+                (2, 120, h("b@x", date="Mon, 1 Jun 2015 15:00:40 +0000", to="bob@y.com")),  # same, other tz
+                (3, 100, h("c@x", to="amy@z.com")),                                         # other recipient
+                (4, 100, h("d@x", subj="RE: Lunch?")),                                      # a reply
+                (5, 100, h("e@x", date="Mon, 1 Jun 2015 10:01:12 -0500")),                  # other minute
+                (6, 100, b"Subject: no date or sender\r\n\r\n"),
+                (7, 100, b"Subject: no date or sender\r\n\r\n")]
+        self.assertEqual(d.find_duplicates(msgs), [(6, [7])])          # id mode: only the hdr-fallback pair
+        self.assertEqual(d.find_duplicates(msgs, match="loose"), [(1, [2])])
+
     def test_parse_list_line(self):
         self.assertEqual(d.parse_list_line(b'(\\HasNoChildren) "/" "Sent Items"'),
                          (["\\HasNoChildren"], "Sent Items"))
@@ -91,7 +105,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(d.human(3 * 1024 ** 3), "3.0 GB")
 
     def args(self, **kw):
-        base = dict(delete=False, move_to=None, ignore_size=False, verbose=0)
+        base = dict(delete=False, move_to=None, ignore_size=False, verbose=0, match="id")
         base.update(kw)
         return types.SimpleNamespace(**base)
 
